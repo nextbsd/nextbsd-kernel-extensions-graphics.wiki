@@ -41,7 +41,7 @@ about the ELF changes. This matters constantly while debugging: every
 unresolved symbol — still applies verbatim inside the bundle, and the bundle
 adds a second layer of things that can be wrong on top.
 
-The converter is [`tools/ko2kext.sh`](https://github.com/nextbsd/nextbsd-kernel-modules/blob/main/tools/ko2kext.sh).
+The converter is [`tools/ko2kext.sh`](https://github.com/nextbsd/nextbsd-kernel-extensions/blob/main/tools/ko2kext.sh).
 
 ### 1.2 What the `Info.plist` keys actually do
 

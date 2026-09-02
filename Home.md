@@ -1,4 +1,4 @@
-# nextbsd-kernel-modules wiki
+# nextbsd-kernel-extensions wiki
 
 How to write kernel extensions for NextBSD.
 
@@ -14,9 +14,9 @@ How to write kernel extensions for NextBSD.
 
 ## Reference in the repo
 
-- [`graphics/README.md`](https://github.com/nextbsd/nextbsd-kernel-modules/blob/main/graphics/README.md)
+- [`graphics/README.md`](https://github.com/nextbsd/nextbsd-kernel-extensions/blob/main/graphics/README.md)
   — the measured drm-kmod gap inventory and the per-file licence table
-- [`tools/`](https://github.com/nextbsd/nextbsd-kernel-modules/tree/main/tools)
+- [`tools/`](https://github.com/nextbsd/nextbsd-kernel-extensions/tree/main/tools)
   — `ko2kext.sh`, the personality generators, `check-kext-symbols.py`
-- [`.claude/skills/porting-linux-drivers-to-kexts/SKILL.md`](https://github.com/nextbsd/nextbsd-kernel-modules/blob/main/.claude/skills/porting-linux-drivers-to-kexts/SKILL.md)
+- [`.claude/skills/porting-linux-drivers-to-kexts/SKILL.md`](https://github.com/nextbsd/nextbsd-kernel-extensions/blob/main/.claude/skills/porting-linux-drivers-to-kexts/SKILL.md)
   — the condensed rule set the porting guide expands on
