@@ -1,15 +1,22 @@
 # nextbsd-kernel-modules wiki
 
-Design and reference documentation for the kernel modules and kexts built in
-this repository.
+How to write kernel extensions for NextBSD.
 
-## Pages
+## Guides
 
-- **[Porting a Linux DRM Driver to a Kernel Extension](Porting-a-Linux-DRM-Driver-to-a-Kernel-Extension)** —
-  what a NextBSD kext is, a hello-world example built from scratch, and the
-  staged procedure for turning a Linux DRM driver into one.
+- **[Writing a native kext](Writing-a-native-kext)** — start here. What a kext
+  is, the smallest one that loads, dependencies between kexts, and a native
+  device driver that binds real hardware: probe, attach, detach, packaging and
+  proof.
+- **[Porting a Linux driver](Porting-a-Linux-driver)** — vendoring a Linux
+  DRM/GPU driver into the tree: the three layers, a staged procedure with a gate
+  per phase, the failures that look like success, and the bochs port end to end.
 
-See also [`graphics/README.md`](https://github.com/nextbsd/nextbsd-kernel-modules/blob/main/graphics/README.md)
-for the measured drm-kmod gap inventory, and
-[`.claude/skills/porting-linux-drivers-to-kexts/SKILL.md`](https://github.com/nextbsd/nextbsd-kernel-modules/blob/main/.claude/skills/porting-linux-drivers-to-kexts/SKILL.md)
-for the condensed rule set the design doc expands on.
+## Reference in the repo
+
+- [`graphics/README.md`](https://github.com/nextbsd/nextbsd-kernel-modules/blob/main/graphics/README.md)
+  — the measured drm-kmod gap inventory and the per-file licence table
+- [`tools/`](https://github.com/nextbsd/nextbsd-kernel-modules/tree/main/tools)
+  — `ko2kext.sh`, the personality generators, `check-kext-symbols.py`
+- [`.claude/skills/porting-linux-drivers-to-kexts/SKILL.md`](https://github.com/nextbsd/nextbsd-kernel-modules/blob/main/.claude/skills/porting-linux-drivers-to-kexts/SKILL.md)
+  — the condensed rule set the porting guide expands on

@@ -1,280 +1,40 @@
-# Porting a Linux DRM driver to a NextBSD kernel extension
+# Porting a Linux driver
 
 **Status:** design / working reference
-**Audience:** anyone adding a driver to `nextbsd-kernel-modules`
-**Scope:** what a NextBSD kext *is*, how to build the simplest possible one, and
-the staged procedure for turning a Linux DRM driver into one.
+**Audience:** developers vendoring a Linux DRM/GPU driver into NextBSD
+**Prerequisite:** [Writing a native kext](Writing-a-native-kext) — bundle
+anatomy, `Info.plist`, dependencies and device matching are covered there and
+assumed here.
+**Scope:** the staged procedure for turning a Linux DRM driver into a shipping
+NextBSD kext, and the failures that procedure exists to prevent.
 
-Sources for everything below: the tree itself (`graphics/`, `tools/`,
-`.github/workflows/build.yml`) and
-`.claude/skills/porting-linux-drivers-to-kexts/SKILL.md`, which records the
+Sources: the tree itself (`graphics/`, `tools/`, `.github/workflows/build.yml`)
+and `.claude/skills/porting-linux-drivers-to-kexts/SKILL.md`, which records the
 failures that produced these rules. Where a rule cost a CI cycle to learn, this
 document says so — the reason is the part that stops it being re-learned.
 
+> **A note on `__FreeBSD__`.** Vendored Linux sources and the LinuxKPI compat
+> layer select the non-Linux build with a legacy `__FreeBSD__` guard. It is the
+> kernel-side build symbol in NextBSD, it appears verbatim in the code quoted
+> below, and it is not going to be renamed — read it as "the NextBSD side of a
+> vendored file".
+
 ---
 
-## Part 1 — What a kernel extension is here
+## Part 1 — Where a missing piece lives: the three layers
 
-### 1.1 It is a FreeBSD `.ko` in an Apple bundle
+Porting is mostly not about the driver. A missing piece lives in exactly one of
+these three places, and picking the wrong one is the expensive mistake:
 
-NextBSD does not have a second kernel-module format. A kext is a **directory**
-that wraps an ordinary FreeBSD kernel module together with metadata the
-userland loader and the in-kernel matcher can read *before* the module is
-loaded.
-
-```
-BochsGraphics.kext/
-  Contents/
-    Info.plist                    identity, dependencies, device-match table
-    MacOS/BochsGraphics           the .ko, byte-for-byte
-    Resources/firmware/           optional blobs, found by firmware(9)
-```
-
-`kextload` on a bundle ends in a `kldload` of `Contents/MacOS/<Name>`. Nothing
-about the ELF changes. This matters constantly while debugging: every
-`kldload`-era rule — `MODULE_DEPEND`, `EXPORT_SYMS`, linker sets, ENOEXEC on an
-unresolved symbol — still applies verbatim inside the bundle, and the bundle
-adds a second layer of things that can be wrong on top.
-
-The converter is [`tools/ko2kext.sh`](https://github.com/nextbsd/nextbsd-kernel-modules/blob/main/tools/ko2kext.sh).
-
-### 1.2 What the `Info.plist` keys actually do
-
-| key | who reads it | effect |
+| layer | where it lives | holds |
 |---|---|---|
-| `CFBundleExecutable` | `kextload` | which file under `MacOS/` to `kldload` |
-| `CFBundleIdentifier` | dependency resolution | the name other kexts depend on |
-| `OSBundleLibraries` | the OSKext engine / `kextdeps` | load-order graph: load these first |
-| `IOKitPersonalities` | the in-kernel IOService matcher | **which devices bind this driver** |
-| `OSBundleRequired` | boot | `Root` = available at root-mount time |
-
-Two of those are the whole reason the bundle exists:
-
-- **`OSBundleLibraries` is the load-order graph.** `MODULE_DEPEND` inside the
-  `.ko` tells the *kernel linker* which symbols to search; `OSBundleLibraries`
-  tells *userland* what to load first. Both are needed, and they are declared
-  in different places, so they drift. Keep them in sync deliberately.
-- **`IOKitPersonalities` is the match table.** This is what makes a kext load
-  *on device match* rather than at boot — `card0` appearing with no `kextload`
-  at all is the property the boot test asserts (`GFX-AUTOLOAD`).
-
-### 1.3 The two load paths
-
-```
-explicit:   kextload Foo.kext ──► resolve OSBundleLibraries ──► kldload each .ko
-automatic:  PCI device present ──► matcher reads IOKitPersonalities
-                                ──► kextd loads the winning bundle ──► newbus attach
-```
-
-A driver can succeed at the first and fail silently at the second. "Loaded" and
-"bound" are different claims, and `kldstat` only proves the first one. See §5.
-
-### 1.4 The match word
-
-`IOPCIPrimaryMatch` entries are `device << 16 | vendor`, as a hex string:
-
-```
-1234:1111  ->  0x11111234     qemu stdvga / -device bochs-display
-4321:1111  ->  0x11114321     Simics
-80ee:beef  ->  0xbeef80ee     VirtualBox
-```
-
-Personalities are **generated from the driver's own PCI id table**, never
-hand-written — see `tools/gen-bochs-personalities.sh`, which parses
-`bochs_pci_tbl[]` and then asserts the qemu id survived the parse. A driver bump
-that adds or drops a device is picked up for free; a broken parse fails the
-build instead of shipping an empty match table.
-
----
-
-## Part 2 — Fundamentals by example
-
-### 2.1 The smallest possible kext
-
-Two files. This is a complete, loadable NextBSD kernel extension.
-
-`hello.c`:
-
-```c
-#include <sys/param.h>
-#include <sys/kernel.h>
-#include <sys/module.h>
-#include <sys/systm.h>
-
-static int
-hello_modevent(module_t mod __unused, int type, void *arg __unused)
-{
-	switch (type) {
-	case MOD_LOAD:
-		printf("hello: loaded\n");
-		return (0);
-	case MOD_UNLOAD:
-		printf("hello: unloaded\n");
-		return (0);
-	default:
-		return (EOPNOTSUPP);	/* MOD_QUIESCE, MOD_SHUTDOWN */
-	}
-}
-
-static moduledata_t hello_moduledata = {
-	"hello",		/* module name — must match DECLARE_MODULE */
-	hello_modevent,
-	NULL
-};
-
-DECLARE_MODULE(hello, hello_moduledata, SI_SUB_DRIVERS, SI_ORDER_MIDDLE);
-MODULE_VERSION(hello, 1);
-```
-
-`Makefile`:
-
-```make
-KMOD=	hello
-SRCS=	hello.c
-
-.include <bsd.kmod.mk>
-```
-
-Build it against the same kernel source the target kernel was built from — that
-is the entire reason this repo exists rather than using stock `kmod` packages:
-
-```sh
-make SYSDIR=/usr/src/sys
-```
-
-Wrap and load:
-
-```sh
-tools/ko2kext.sh -o kexts hello.ko Hello org.nextbsd.kext.hello
-kextload kexts/Hello.kext
-kldstat | grep hello
-dmesg | tail -1                 # hello: loaded
-kextunload kexts/Hello.kext
-```
-
-Four things in that tiny file are load-bearing:
-
-1. **`DECLARE_MODULE` is what makes the file a module.** Without it the `.ko`
-   still links, and `kldload` rejects it with `ENOEXEC` — "Exec format error",
-   which reads like a corrupt file and is not. This exact failure is why DRM
-   drivers here use `LKPI_DRIVER_MODULE` instead of Linux's
-   `drm_module_pci_driver()`: the latter emits only SYSINITs and never declares
-   a module (§4.3).
-2. **`MOD_LOAD` returning non-zero aborts the load.** Every resource acquired
-   before the failing step has to be released on that path — including, for DRM,
-   the fictitious memory range (§5.4).
-3. **The `moduledata_t` name is the KMOD name**, not the bundle name.
-   `kldstat` shows the *bundle* binary (`BochsGraphics`), `kldstat -v` shows the
-   module inside it (`bochs`). Grepping for the wrong one is how a test passes
-   by luck.
-4. **`SI_SUB_DRIVERS` / `SI_ORDER_MIDDLE`** is the ordinary driver slot. Order
-   matters against console drivers in particular — base's `virtio_gpu`
-   registers at `VD_PRIORITY_GENERIC+10` against `efifb`'s `+1`, so merely
-   compiling it into a kernel displaces a console driver that works. Loadable-only
-   is a deliberate choice for that driver.
-
-### 2.2 Adding a dependency
-
-Split the example: `hello_lib` exports a function, `hello_user` calls it.
-
-In `hello_lib.c`:
-
-```c
-int hello_answer(void);
-
-int
-hello_answer(void)
-{
-	return (42);
-}
-```
-
-`hello_lib/Makefile` needs one non-obvious line:
-
-```make
-KMOD=		hello_lib
-SRCS=		hello_lib.c
-EXPORT_SYMS=	YES		# without this, every global is stripped
-
-.include <bsd.kmod.mk>
-```
-
-> **`EXPORT_SYMS` restricts, it does not enable.** The default is `NO`, which
-> strips every global symbol. Any module another module links against needs
-> `EXPORT_SYMS=YES`. This is why the DRM helpers are built once as a shared
-> module rather than bundled per-driver — two drivers exporting the same helper
-> symbols collide.
-
-In `hello_user.c`:
-
-```c
-MODULE_DEPEND(hello_user, hello_lib, 1, 1, 1);	/* min, pref, max version */
-```
-
-> **`MODULE_DEPEND` is depth-1.** `kern_linker.c` looks up symbols in
-> `file->deps[]` with `deps = 0` — transitive dependencies are **not**
-> searched. Declare every module you use *directly*, even when a dependency
-> already depends on it. This is why `i915kms` re-declares `linuxkpi` and
-> `dmabuf`.
-
-Then mirror the edge in the bundle so userland loads them in order:
-
-```sh
-tools/ko2kext.sh -o kexts hello_lib.ko HelloLib org.nextbsd.kext.hellolib
-tools/ko2kext.sh -o kexts -l org.nextbsd.kext.hellolib \
-    hello_user.ko HelloUser org.nextbsd.kext.hellouser
-```
-
-`MODULE_DEPEND` and `-l` are the same fact stated to two different loaders.
-Getting only one right gives you either a kext that loads out of order or one
-that loads and cannot resolve.
-
-### 2.3 Adding a device match
-
-To bind PCI `1af4:1050` (say), the personality block injected with `-p` is:
-
-```xml
-	<key>IOKitPersonalities</key>
-	<dict>
-		<key>HelloGraphics</key>
-		<dict>
-			<key>CFBundleIdentifier</key>
-			<string>org.nextbsd.kext.hellographics</string>
-			<key>IOClass</key>
-			<string>HelloGraphics</string>
-			<key>IOProviderClass</key>
-			<string>IOPCIDevice</string>
-			<key>IOPCIPrimaryMatch</key>
-			<string>0x10501af4</string>
-			<key>IOProbeScore</key>
-			<integer>10000</integer>
-		</dict>
-	</dict>
-```
-
-```sh
-tools/ko2kext.sh -o kexts -p pers/HelloGraphics.iokitpersonalities \
-    -l org.nextbsd.kext.iographics \
-    hello_gfx.ko HelloGraphics org.nextbsd.kext.hellographics
-```
-
-That is the entire fundamentals surface. Everything after this point is
-specific to the fact that the driver being wrapped is 700–7000 lines of Linux.
-
----
-
-## Part 3 — Why DRM is harder: the three layers
-
-A missing piece lives in exactly one of these, and picking the wrong one means
-either carrying a patch forever or waiting on someone else:
-
-| layer | repo | holds |
-|---|---|---|
-| LinuxKPI | FreeBSD **base** (`sys/compat/linuxkpi`) | the Linux kernel API shims |
-| drm-kmod | `freebsd/drm-kmod` | vendored Linux DRM + FreeBSD glue |
+| LinuxKPI | the NextBSD kernel, `sys/compat/linuxkpi` | the Linux kernel API shims |
+| drm-kmod | external tree we track and vendor from | vendored Linux DRM + its own glue |
 | **ours** | `nextbsd-kernel-modules/graphics/` | whatever the two above omit |
 
-We control layer 3 only. `graphics/drm_extra_helpers/` is the bucket for
+Layer 3 is where we work. The first two are inputs we consume at a pinned
+version: a gap there is either something we shim in layer 3 or something we
+carry as a local delta, and choosing wrong means carrying a patch forever. `graphics/drm_extra_helpers/` is the bucket for
 "things drm-kmod does not ship or does not compile", built once and exported so
 several drivers share it.
 
@@ -302,7 +62,7 @@ make -C /tmp/drm-kmod/bochs SYSDIR=/usr/src/sys
 
 ---
 
-## Part 4 — The port, staged
+## Part 2 — The port, staged
 
 Each phase has a gate. Do not start the next phase until the gate passes; the
 whole point of the staging is that a later failure is otherwise indistinguishable
@@ -313,14 +73,14 @@ from an earlier one that was never actually proven.
 1. List the driver's helper dependencies.
 2. For each, check whether drm-kmod **compiles** it (`grep` its Makefiles, not
    its tree) and whether the header is real or a stub (line count vs Linux).
-3. Check the SPDX line of everything you would vendor (§7).
+3. Check the SPDX line of everything you would vendor (Part 5).
 4. Compile-only build with `continue-on-error`, and have the CI step *print*
    missing headers, undeclared identifiers, incomplete types and undefined
    symbols. That output is the deliverable of this phase: the plan's estimate
    becomes a task list. `build.yml`'s "Summarize … build gaps" steps do exactly
    this.
 
-**Gate:** a written list of gaps, each assigned to a layer from §3.
+**Gate:** a written list of gaps, each assigned to a layer from Part 1.
 
 ### Phase 1 — Vendor
 
@@ -328,13 +88,13 @@ from an earlier one that was never actually proven.
   (6.12-lts → `v6.12`). Do not vendor an older snapshot: an abandoned upstream
   PR based on Linux 5.5 called `drm_fbdev_generic_setup()`, which no longer
   exists.
-- Add FreeBSD changes as `#ifdef __FreeBSD__` deltas **with a comment saying
-  why**, so the file stays diffable against upstream.
+- Add our changes as `#ifdef __FreeBSD__` deltas **with a comment saying why**,
+  so the file stays diffable against the Linux tag it came from.
 - To exclude a function drm-kmod already provides, wrap it in
   `#ifndef __FreeBSD__` rather than deleting it — the diff stays readable and
   the reason stays attached.
 - Watch for **shadowing**: linuxkpi's headers win the include search. A
-  supplementary `video/vga.h` shadowed FreeBSD's real one; the fix was to
+  supplementary `video/vga.h` shadowed the real one in the kernel tree; the fix was to
   `#ifndef`-supplement the three missing macros *in the driver*, not to add a
   header.
 - Put `-I` paths for vendored headers **after** the linuxkpi paths, so they can
@@ -351,7 +111,7 @@ Expect these classes of gap, all seen:
 |---|---|
 | `pdev->resource[N].flags` | LinuxKPI's `struct pci_dev` has no `resource[]`; use `pci_resource_flags()` |
 | `request_region()` for legacy ioports | absent from LinuxKPI — refuse the device rather than driving unclaimed ports |
-| `sysctl___hw_<drv>` undeclared | `SYSCTL_NODE` must be in the same TU as `module_param_named()` (§4.3) |
+| `sysctl___hw_<drv>` undeclared | `SYSCTL_NODE` must be in the same TU as `module_param_named()` (Phase 3) |
 | missing `devm_`/`pcim_` wrappers | build from the primitive + `devm_add_action_or_reset()` |
 | no `<linux/spinlock_types.h>` | `spinlock_t` lives in `spinlock.h` |
 | no `vzalloc_node` | use `__vmalloc_node` |
@@ -381,7 +141,7 @@ loads and silently never binds.
   the module loads, sits resident, and nothing happens.
 
 - **Use `LKPI_DRIVER_MODULE`, not `drm_module_pci_driver()`.** The latter emits
-  only SYSINITs and never declares a FreeBSD module, so the `.ko` carries
+  only SYSINITs and never declares a kernel module, so the `.ko` carries
   dependency metadata for a module that does not exist → ENOEXEC. It also
   cannot expand: linuxkpi's `module_driver()` takes three arguments, Linux's is
   variadic and the DRM macro passes four.
@@ -391,7 +151,8 @@ loads and silently never binds.
   companion glue file gives a duplicate symbol at link
   (`sysctl___hw_<driver>`); nowhere gives an undefined one.
 
-- **`MODULE_DEPEND` depth-1** and **`EXPORT_SYMS=YES`**, as in §2.2.
+- **`MODULE_DEPEND` depth-1** and **`EXPORT_SYMS=YES`** — see
+  [Writing a native kext](Writing-a-native-kext), Part 3.
 
 **Gate:** `kextload` succeeds *and* the device node appears.
 
@@ -452,11 +213,11 @@ Symptoms when missing, both from the same cause:
 Note that `R<` at 99 % and `D` at 0 % look like completely different bugs in
 `ps`. They are the same bug.
 
-**Gate:** the userland reproducer in §6 completes, and `startx` does too.
+**Gate:** the userland reproducer in Part 4 completes, and `startx` does too.
 
 ---
 
-## Part 5 — Failures that look like success
+## Part 3 — Failures that look like success
 
 | what you see | what it actually is |
 |---|---|
@@ -472,7 +233,7 @@ Note that `R<` at 99 % and `D` at 0 % look like completely different bugs in
 
 ---
 
-## Part 6 — Debugging method that worked
+## Part 4 — Debugging method that worked
 
 1. **Write a minimal userland reproducer.** ~220 lines of ioctls
    (`CREATE_DUMB` → `ADDFB` → `SETCRTC` → `MAP_DUMB` → `mmap` → touch) beat
@@ -496,35 +257,41 @@ build in ~5 min. Check the kernel-obj timestamp matches the test VM's
 
 ---
 
-## Part 7 — Licensing
+## Part 5 — Licensing
 
 Vendored files keep their upstream SPDX line; there is **no** single licence
 across `graphics/` and no invariant that there should be. Check the SPDX line
 before vendoring — `drm_gem_shmem_helper.c`, `tiny/simpledrm.c`, the whole
 `sysfb/` family and `lib/genalloc.c` are GPL-2.0-**only**, not -or-later.
 
-Two consequences, stated plainly:
+Three consequences, stated plainly:
 
 - **For shipping, it changes nothing.** The combined `.ko` is conveyed under
   GPL-2.0 either way, because it is vendored Linux; corresponding source is
   public; nothing here is GPLv3.
-- **For upstreaming, it decides one thing.** FreeBSD base will not take GPL code
-  into `sys/`, so a GPL-2.0-only helper can never go there. The virtio shim is
-  deliberately BSD-2-Clause for exactly that reason: it is the piece that
-  plausibly belongs in base, and keeping it clean costs nothing today.
+- **For our own code, keep it separable.** The glue files, the virtio shim and
+  `virtgpu_trace.h` are BSD-2-Clause, matching the repo. Writing our code in its
+  own files rather than folding it into a vendored source is what keeps a
+  NextBSD-original piece reusable anywhere in the tree without inheriting a
+  vendored licence — and it costs nothing at the time of writing.
+- **Record the mix, do not guess at it.** A licence mix is fine; an undocumented
+  one is not. `graphics/README.md` carries the per-file table, and a new driver
+  adds its row in the same commit that vendors it. An earlier version of that
+  file asserted "or-later" as an invariant while `lib/genalloc.c` had been
+  GPL-2.0-only and shipping inside `VBoxGraphics.kext` for months.
 
-Crossing that line is a project decision, not a technical one.
+Vendoring a file whose licence is more restrictive than the ones around it is a
+project decision, not a technical one — raise it before doing the work, not in
+review.
 
----
-
-## Part 8 — Worked example: bochs, end to end
+## Part 6 — Worked example: bochs, end to end
 
 The reference port. ~740 LOC, pure MMIO, no command FIFO, and it binds qemu's
 **default** `-vga std` device, so it device-matches in CI with no qemu
 reconfiguration.
 
 **Vendored:** `drivers/gpu/drm/tiny/bochs.c` from Linux v6.12, unmodified except
-for `#ifdef __FreeBSD__` deltas.
+for the `#ifdef __FreeBSD__` deltas below.
 
 **Delta 1 — supplement, don't shadow:**
 
@@ -559,7 +326,7 @@ SYSCTL_NODE(_hw, OID_AUTO, bochs, CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
 
 **Delta 4 — refuse rather than fake it.** The legacy VBE ioport path needs
 `request_region()`, which LinuxKPI does not have. Every device NextBSD targets
-has the MMIO BAR, so the FreeBSD build returns `-ENODEV` rather than driving
+has the MMIO BAR, so our build returns `-ENODEV` rather than driving
 ports it never claimed. *If a real ioport-only device ever matters, that wants a
 `bus_alloc_resource(SYS_RES_IOPORT)` shim, not a stub.*
 
@@ -604,12 +371,12 @@ in the CI boot guest.
 
 *Note: the header comment in `graphics/bochs/Makefile` still says the glue works
 via `drm_module_pci_driver()`. The source no longer does — it uses
-`LKPI_DRIVER_MODULE` for the reasons in §4.3. The comment is stale and worth
+`LKPI_DRIVER_MODULE` for the reasons in Phase 3. The comment is stale and worth
 fixing.*
 
 ---
 
-## Part 9 — Checklist for a new driver
+## Part 7 — Checklist for a new driver
 
 **Before writing code**
 - [ ] Helper dependencies listed; each checked against what drm-kmod *builds*
@@ -650,7 +417,7 @@ fixing.*
 ```
 graphics/
   drivers/gpu/drm/     Linux v6.12 sources; helpers verbatim, drivers carry
-                       #ifdef __FreeBSD__ deltas
+                       our deltas behind #ifdef guards
   include/drm/         their headers, verbatim
   include/linux/       LinuxKPI additions (virtio*.h) — ours, not vendored
   include/uapi/        Linux uapi headers, verbatim
