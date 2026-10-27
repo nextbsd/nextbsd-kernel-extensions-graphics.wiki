@@ -30,7 +30,7 @@ these three places, and picking the wrong one is the expensive mistake:
 |---|---|---|
 | LinuxKPI | the NextBSD kernel, `sys/compat/linuxkpi` | the Linux kernel API shims |
 | drm-kmod | external tree we track and vendor from | vendored Linux DRM + its own glue |
-| **ours** | `nextbsd-kernel-extensions/graphics/` | whatever the two above omit |
+| **ours** | `nextbsd-kernel-extensions-graphics/graphics/` | whatever the two above omit |
 
 Layer 3 is where we work. The first two are inputs we consume at a pinned
 version: a gap there is either something we shim in layer 3 or something we
@@ -46,7 +46,7 @@ exists in source and in no `.ko`. It also ships *stub* headers — its
 Linux's is 154, so the entire shadow-plane API is simply absent.
 
 The measured 6.12-lts inventory is in
-[`graphics/README.md`](https://github.com/nextbsd/nextbsd-kernel-extensions/blob/main/graphics/README.md). The headline finding
+[`graphics/README.md`](https://github.com/nextbsd/nextbsd-kernel-extensions-graphics/blob/main/graphics/README.md). The headline finding
 holds: **the cost of a small virtual-GPU driver is the helper layer, not the
 driver.**
 
