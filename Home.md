@@ -1,3 +1,5 @@
+> These are developer notes. To use NextBSD, see the [documentation](https://www.nextbsd.org/documentation/).
+
 # nextbsd-kernel-extensions-graphics wiki
 
 How to write kernel extensions for NextBSD.
